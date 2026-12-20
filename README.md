@@ -1,5 +1,5 @@
 ﻿# Sistema di Gestione delle Emergenze
-**Progetto di Laboratorio 2 — a.a. 2024-2025**  
+**Progetto di Laboratorio 2 — a.a. 2024-2025**
 Multithreading e Code di Messaggi in C11
 
 ![Stato](https://img.shields.io/badge/Stato-finito-brightgreen)
@@ -188,12 +188,59 @@ Se consegnato dopo il primo appello, è **obbligatoria la gestione del deadlock*
 
 ---
 
-## 🚀 Come Compilare ed Eseguire
+## 🚀 Compilazione ed esecuzione su macOS
+
+Serve Xcode Command Line Tools (compiler `clang` e `make`). Dal Terminale, entra nella cartella del progetto:
 
 ```bash
+cd "/percorso/del/Progetto Estivo"
+make clean
 make
-make run
+make test
 ```
+
+Avvia il server in un Terminale e lascialo aperto:
+
+```bash
+./server
+```
+
+In un secondo Terminale, sempre nella cartella del progetto, invia una richiesta. Il quarto argomento è l’attesa **prima dell’invio** (in secondi):
+
+```bash
+./client Furto 10 10 0
+./client Incidente 100 100 2
+```
+
+Invio da file (una richiesta `nome x y attesa` per riga):
+
+```bash
+./client -f emergenze.txt
+```
+
+Per chiudere il server con calma, completando le emergenze accettate:
+
+```bash
+./client exit
+```
+
+Il log viene scritto in `progetto_estivo.log`. Su macOS il trasporto usa un socket locale Unix datagramma, perché macOS non fornisce la coda POSIX `mqueue`; su Linux resta in uso la coda POSIX. L’interfaccia del client non cambia.
+
+---
+
+## 🛠️ Modifiche introdotte
+
+Questa revisione corregge problemi di affidabilità e rende possibile compilare ed eseguire il progetto anche su macOS, mantenendo la coda POSIX su Linux.
+
+- **Parsing e validazione:** configurazioni e richieste vengono lette per righe e validate; numeri, coordinate, nomi e requisiti non validi vengono rifiutati invece di poter causare letture fuori limite o corruzione della memoria.
+- **Client:** il parametro `delay` è un’attesa prima dell’invio; sono gestiti invio singolo, invio da file, errori di apertura/lettura e chiusura ordinata del server.
+- **Gestione emergenze:** le richieste in attesa non vengono scartate quando le risorse sono occupate; lo scheduler assegna le risorse disponibili, dà precedenza alla priorità maggiore (a parità, ordine di arrivo), gestisce i timeout e completa le richieste accettate prima di fermarsi.
+- **Controllo delle risorse:** il caricamento verifica che le risorse richieste siano configurate e disponibili. La sincronizzazione protegge l’assegnazione e gli aggiornamenti di stato.
+- **Trasporto multipiattaforma:** Linux continua a utilizzare la message queue POSIX; su macOS si usa un socket Unix datagram locale perché `mqueue` non è disponibile nativamente.
+- **Build e test:** il Makefile compila server/client e aggiunge `make test`, che verifica le configurazioni e un ciclo completo di gestione di un’emergenza.
+- **Logging:** il logger gestisce le scritture parziali e gli errori senza lasciare bloccato il mutex.
+
+Le regole di priorità sono: 0 senza timeout, 1 con limite di 30 secondi, 2 con limite di 10 secondi. Per le priorità 1 e 2 il timeout considera l’attesa e il tempo di arrivo stimato. I dettagli, i limiti di test e le verifiche sono nel [`REPORT.md`](REPORT.md).
 
 ---
 

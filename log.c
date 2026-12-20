@@ -3,17 +3,20 @@
 int fd_log;
 mtx_t log_mutex;
 
-void crea_log(const char *filename)
+int crea_log(const char *filename)
 {
-    SCALL(fd_log, open(filename, O_WRONLY | O_APPEND | O_CREAT, 0644), "⚠️ Non sono riuscito ad aprire il file di LOG ⚠️");
+    fd_log = open(filename, O_WRONLY | O_APPEND | O_CREAT, 0644);
+    if (fd_log == -1)
+    {
+        perror("Apertura file di log");
+        return -1;
+    }
     if (mtx_init(&log_mutex, mtx_plain) != thrd_success)
     {
-        PERROR_EXIT("Errore durante la creazione del mutex");
+        close(fd_log);
+        return -1;
     }
-}
-
-void open_log(){
-    SCALL(fd_log,open("progetto_estivo.log", O_WRONLY | O_APPEND , 0644), "⚠️ Non sono riuscito ad aprire il file di LOG ⚠️");
+    return 0;
 }
 
 void scrivi_log(const char *id, const char *event, const char *message)
@@ -22,9 +25,22 @@ void scrivi_log(const char *id, const char *event, const char *message)
     time_t now = time(NULL);
     int riga = snprintf(buffer, sizeof(buffer), "[%ld] [%s] [%s] %s\n", now, id, event, message);
 
+    if (riga < 0 || (size_t)riga >= sizeof(buffer))
+        return;
     mtx_lock(&log_mutex);
-    int bytes_scritti;
-    SCALL(bytes_scritti, write(fd_log, buffer, riga), "⚠️ Errore durante la scrittura nel file LOG ⚠️");
+    size_t written = 0;
+    while (written < (size_t)riga)
+    {
+        ssize_t result = write(fd_log, buffer + written, (size_t)riga - written);
+        if (result < 0 && errno == EINTR)
+            continue;
+        if (result <= 0)
+        {
+            mtx_unlock(&log_mutex);
+            return;
+        }
+        written += (size_t)result;
+    }
     mtx_unlock(&log_mutex);
 }
 

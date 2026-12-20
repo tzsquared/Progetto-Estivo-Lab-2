@@ -1,87 +1,110 @@
+#define _POSIX_C_SOURCE 200809L
 #include "types.h"
+#include "env.h"
 #include "log.h"
+#include <ctype.h>
 
 #define FILENAME "env.conf"
-#define BUFF_DIM 128
 
-char n_queue[BUFF_DIM];
+char n_queue[265];
 int height;
 int width;
 
-void open_log();
-
-int parse_env(int flag)
+static char *trim(char *text)
 {
+    while (isspace((unsigned char)*text))
+        text++;
+    char *end = text + strlen(text);
+    while (end > text && isspace((unsigned char)end[-1]))
+        *--end = '\0';
+    return text;
+}
 
-    int fd;
-    SCALL(fd, open(FILENAME, O_RDONLY), "⚠️ Non sono riuscito ad asprire il file di configurazione ⚠️");
-    if (flag != 0)
+int parse_env(int log_enabled)
+{
+    FILE *file = fopen(FILENAME, "r");
+    if (!file)
     {
-        open_log();
+        perror(FILENAME);
+        return -1;
     }
-    else
+    char *line = NULL;
+    size_t capacity = 0;
+    ssize_t length;
+    bool got_queue = false, got_height = false, got_width = false;
+    int result = 0;
+    while ((length = getline(&line, &capacity, file)) != -1)
     {
-        scrivi_log("PARSE_ENV", "FILE_PARSING", "File aperto");
-    }
-    char buffer[BUFF_DIM];
-    ssize_t bytesRead;
-
-    SCALLREAD(
-        bytesRead, read(fd, buffer, BUFF_DIM),
+        (void)length;
+        char *entry = trim(line);
+        if (*entry == '\0' || *entry == '#')
+            continue;
+        char *equal = strchr(entry, '=');
+        if (!equal)
         {
-            int i = 0;
-            char appoggio[BUFF_DIM];
-            int selettore = 0;
-            while (i < bytesRead)
+            fprintf(stderr, "%s: riga di configurazione non valida\n", FILENAME);
+            result = -1;
+            break;
+        }
+        *equal++ = '\0';
+        char *key = trim(entry), *value = trim(equal);
+        char *end;
+        errno = 0;
+        long parsed = strtol(value, &end, 10);
+        while (isspace((unsigned char)*end))
+            end++;
+        if (strcmp(key, "queue") == 0)
+        {
+            if (!*value || strlen(value) > sizeof(n_queue) - 2 || strchr(value, '/'))
             {
-                while (buffer[i] != '=' && i < bytesRead)
-                {
-                    i++;
-                }
-                if (buffer[i] == '=')
-                {
-                    i++;
-                    int iC = 0;
-                    while (buffer[i] != '\n' && i < bytesRead)
-                    {
-                        appoggio[iC++] = buffer[i++];
-                    }
-                    appoggio[iC] = '\0';
-                    i++;
-                }
-                else
-                    i++;
-                switch (selettore)
-                {
-                case 0:
-                    strcpy(n_queue, "/");
-                    strcat(n_queue, appoggio); // in questo modo mi creo direttamente la varibile per dare il nome alla queue
-                    break;
-                case 1:
-                    height = atoi(appoggio);
-                    break;
-                case 2:
-                    width = atoi(appoggio);
-                    break;
-                default:
-                    break;
-                }
-                selettore++;
+                fprintf(stderr, "%s: nome queue non valido\n", FILENAME);
+                result = -1;
+                break;
             }
-            if (flag == 0)
+            snprintf(n_queue, sizeof(n_queue), "/%s", value);
+            got_queue = true;
+        }
+        else if (strcmp(key, "height") == 0 || strcmp(key, "width") == 0)
+        {
+            if (errno || end == value || *end || parsed <= 0 || parsed > INT_MAX)
             {
-                char log_msg[BUFF_DIM];
-                snprintf(log_msg, sizeof(log_msg), "Descrizione ambiente Nome: %.64s | Height: %d | Width: %d", n_queue, height, width);
-
-                scrivi_log("PARSE_ENV", "FILE_PARSING", log_msg);
+                fprintf(stderr, "%s: dimensione griglia non valida\n", FILENAME);
+                result = -1;
+                break;
             }
-        },
-        "⚠️ Errore durante la lettura del file ⚠️");
-
-    SCALL(fd, close(fd), "⚠️ Errore durante la chiusura del file ⚠️");
-    if (flag == 0)
-    {
-        scrivi_log("PARSE_ENV", "FILE_PARSING", "File chiuso");
+            if (strcmp(key, "height") == 0)
+            {
+                height = (int)parsed;
+                got_height = true;
+            }
+            else
+            {
+                width = (int)parsed;
+                got_width = true;
+            }
+        }
     }
-    return 0;
+    if (ferror(file))
+    {
+        perror("Lettura env.conf");
+        result = -1;
+    }
+    if (!got_queue || !got_height || !got_width)
+    {
+        fprintf(stderr, "%s: servono queue, height e width\n", FILENAME);
+        result = -1;
+    }
+    free(line);
+    if (fclose(file) == EOF)
+    {
+        perror("Chiusura env.conf");
+        result = -1;
+    }
+    if (result == 0 && log_enabled)
+    {
+        char message[256];
+        snprintf(message, sizeof(message), "Coda: %s | Griglia: %dx%d", n_queue, width, height);
+        scrivi_log("PARSE_ENV", "FILE_PARSING", message);
+    }
+    return result;
 }

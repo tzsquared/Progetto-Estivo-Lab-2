@@ -1,140 +1,191 @@
+#define _POSIX_C_SOURCE 200809L
 #include "types.h"
 #include "rescuers.h"
 #include "emergency.h"
 #include "log.h"
+#include <ctype.h>
 
 #define FILENAME "emergency_types.conf"
-#define BUFF_DIM 256
 
-emergency_type_t *emergenze_totali = NULL; // creo un array generale per le emergenze allocando di volta in volta memoria in modo dinamico
-int tot_emergenze = 0;                     // questo contatore mi serve per l'allocazione di memoria
+emergency_type_t *emergenze_totali = NULL;
+int tot_emergenze = 0;
 
-int parse_emergency_types(void)
+static char *trim(char *text)
 {
-    int fd;
-    SCALL(fd, open(FILENAME, O_RDONLY), "⚠️ Non sono riuscito ad aprire il file di configurazione ⚠️");
-    scrivi_log("PARSE_EMERGENCY_TYPES", "FILE_PARSING", "File aperto");
+    while (isspace((unsigned char)*text))
+        text++;
+    char *end = text + strlen(text);
+    while (end > text && isspace((unsigned char)end[-1]))
+        *--end = '\0';
+    return text;
+}
 
-    char buffer[BUFF_DIM];
-    ssize_t bytesRead;
+static int find_rescuer(const char *name)
+{
+    for (int i = 0; i < tot_mezzi; i++)
+        if (strcmp(name, mezzi_totali[i].rescuer->rescuer_type_name) == 0)
+            return i;
+    return -1;
+}
 
-    SCALLREAD(
-        bytesRead, read(fd, buffer, BUFF_DIM),
-        {
-            int i = 0;
-            char nome[BUFF_DIM];
-            char pr[16]; // char di appoggio per estrarre la priorità
-            int priorita;
-            char nM[BUFF_DIM]; // nM (nome Mezzo)
-            char nS[16];       // nS (numero Soccorritori)
-            char nSec[16];     // nSec (numero Secondi)
-            while (i < bytesRead)
-            {
-                if (buffer[i] == '[')
-                {
-                    i++;
-                    int iC = 0;
-                    ESTRAIDATO(nome)
-                    nome[iC] = '\0';
-                    iC = 0;
-                    FINOAPROXDATO
-                    ESTRAIDATO(pr)
-                    pr[iC] = '\0';
-                    priorita = atoi(pr);
-                    iC = 0;
-                    i++;
-
-                    emergency_type_t *tmp = realloc(emergenze_totali, sizeof(emergency_type_t) * (tot_emergenze + 1)); // metto il valore di ritorno della relloc in una variabile temporanera per controllare se ci sono errori durante l'allocazione di memoria
-                    if (tmp == NULL)
-                    {
-                        free(emergenze_totali); // libera la memoria già allocata
-                        PERROR_EXIT("⚠️ Errore durante l'assegnazione di memoria ⚠️")
-                    }
-                    emergenze_totali = tmp;
-
-                    emergenze_totali[tot_emergenze].priority = priorita;
-                    emergenze_totali[tot_emergenze].emergency_desc = malloc(strlen(nome) + 1); // alloco memoria dinamica al nome per evitare che tutte le occorrenze abbiano come nome l'ultimo letto
-                    strcpy(emergenze_totali[tot_emergenze].emergency_desc, nome);
-
-                    rescuer_request_t *socc_per_emer = NULL; // creo un altro array dinamico soccorritori per emergenza
-                    int num_soccorritori = 0;
-                    iC = 0;
-                    while (buffer[i] != '\n' && i < bytesRead)
-                    {
-                        rescuer_request_t *tmp2 = realloc(socc_per_emer, sizeof(rescuer_request_t) * (num_soccorritori + 1));
-                        if (tmp2 == NULL)
-                        {
-                            free(socc_per_emer);
-                            PERROR_EXIT("⚠️ Errore durante l'assegnazione di memoria dinamica socc_per_emer ⚠️");
-                        }
-                        socc_per_emer = tmp2;
-                        iC = 0;
-                        if (buffer[i] == ' ')
-                        { // aggiungo questo controllo perchè il primo nome di ogni mezzo era '_Nome' questo non mi faceva corrispondere la struct al nome
-                            i++;
-                        }
-                        while (buffer[i] != ':' && i < bytesRead)
-                        {
-                            nM[iC++] = buffer[i++];
-                        }
-                        nM[iC] = '\0';
-                        i++;
-                        iC = 0;
-                        while (buffer[i] != ',' && i < bytesRead)
-                        {
-                            nS[iC++] = buffer[i++];
-                        }
-                        nS[iC] = '\0';
-                        i++;
-                        iC = 0;
-                        while (buffer[i] != ';' && i < bytesRead)
-                        {
-                            nSec[iC++] = buffer[i++];
-                        }
-                        nSec[iC] = '\0';
-                        i++;
-                        for (int k = 0; k < tot_mezzi; k++)
-                        {
-                            if (strcmp(nM, mezzi_totali[k].rescuer->rescuer_type_name) == 0)
-                            {
-                                socc_per_emer[num_soccorritori].type = mezzi_totali[k].rescuer;
-                                break;
-                            }
-                        }
-                        socc_per_emer[num_soccorritori].required_count = atoi(nS);
-                        socc_per_emer[num_soccorritori].time_to_manage = atoi(nSec);
-                        num_soccorritori++;
-                    }
-
-                    emergenze_totali[tot_emergenze].rescuers = socc_per_emer;
-                    emergenze_totali[tot_emergenze].rescuers_req_number = num_soccorritori;
-                    char log_msg[256];
-                    snprintf(log_msg, sizeof(log_msg), "Nome: %s | Priorità: %d | Soccorritori richiesti: %d",
-                             emergenze_totali[tot_emergenze].emergency_desc,
-                             emergenze_totali[tot_emergenze].priority,
-                             emergenze_totali[tot_emergenze].rescuers_req_number);
-
-                    scrivi_log("parse_emergency_types.c", "FILE_PARSING", log_msg);
-
-                    tot_emergenze++;
-                }
-                else
-                {
-                    i++;
-                }
-            }
-        },
-        "⚠️ Errore durante la lettura del file ⚠️");
-
-    SCALL(fd, close(fd), "⚠️ Errore durante la chiusura del file ⚠️");
-    scrivi_log("PARSE_EMERGENCY_TYPES", "FILE_PARSING", "File chiuso");
+static int parse_nonnegative(const char *text, int *value)
+{
+    char *end;
+    errno = 0;
+    long parsed = strtol(text, &end, 10);
+    while (isspace((unsigned char)*end))
+        end++;
+    if (errno || end == text || *end || parsed < 0 || parsed > INT_MAX)
+        return -1;
+    *value = (int)parsed;
     return 0;
 }
 
-void free_emergenze(void){
-    for (int i = 0; i < tot_emergenze; i++) {
+int parse_emergency_types(void)
+{
+    FILE *file = fopen(FILENAME, "r");
+    if (!file)
+    {
+        perror(FILENAME);
+        return -1;
+    }
+    char *line = NULL;
+    size_t capacity = 0;
+    ssize_t length;
+    int result = 0;
+    while ((length = getline(&line, &capacity, file)) != -1)
+    {
+        (void)length;
+        char name[128], priority_text[32], extra;
+        char *entry = trim(line);
+        if (!*entry)
+            continue;
+        if (sscanf(entry, " [ %127[^]] ] [ %31[^]] ] %c", name, priority_text, &extra) < 2)
+        {
+            fprintf(stderr, "%s: riga non valida: %s", FILENAME, entry);
+            result = -1;
+            break;
+        }
+        trim(name);
+        int priority;
+        if (!*name || parse_nonnegative(priority_text, &priority) || priority > 2)
+        {
+            fprintf(stderr, "%s: nome o priorità non validi\n", FILENAME);
+            result = -1;
+            break;
+        }
+        char *requirements = strchr(entry, ']');
+        requirements = requirements ? strchr(requirements + 1, ']') : NULL;
+        if (!requirements)
+        {
+            result = -1;
+            break;
+        }
+        requirements = trim(requirements + 1);
+        emergency_type_t emergency = {.priority = (short)priority};
+        emergency.emergency_desc = strdup(name);
+        if (!emergency.emergency_desc)
+        {
+            result = -1;
+            break;
+        }
+        char *save = NULL;
+        for (char *part = strtok_r(requirements, ";", &save); part; part = strtok_r(NULL, ";", &save))
+        {
+            char type_name[128], count_text[32], duration_text[32], trailing;
+            if (sscanf(trim(part), " %127[^:]:%31[^,],%31s %c", type_name, count_text, duration_text, &trailing) < 3)
+            {
+                fprintf(stderr, "%s: requisito soccorritori non valido\n", FILENAME);
+                result = -1;
+                break;
+            }
+            trim(type_name);
+            trim(count_text);
+            trim(duration_text);
+            int count, duration;
+            if (parse_nonnegative(count_text, &count) || parse_nonnegative(duration_text, &duration) || count < 1 ||
+                find_rescuer(type_name) == -1)
+            {
+                fprintf(stderr, "%s: soccorritore o quantità non validi: %s\n", FILENAME, type_name);
+                result = -1;
+                break;
+            }
+            rescuer_request_t *expanded = realloc(emergency.rescuers, (size_t)(emergency.rescuers_req_number + 1) * sizeof(*expanded));
+            if (!expanded)
+            {
+                result = -1;
+                break;
+            }
+            emergency.rescuers = expanded;
+            emergency.rescuers[emergency.rescuers_req_number++] = (rescuer_request_t){
+                .type = mezzi_totali[find_rescuer(type_name)].rescuer,
+                .required_count = count,
+                .time_to_manage = duration};
+        }
+        if (result != 0 || emergency.rescuers_req_number == 0)
+        {
+            free(emergency.emergency_desc);
+            free(emergency.rescuers);
+            if (result == 0)
+            {
+                fprintf(stderr, "%s: emergenza senza requisiti\n", FILENAME);
+                result = -1;
+            }
+            break;
+        }
+        for (int r = 0; r < emergency.rescuers_req_number; r++)
+        {
+            int available = 0, required = 0;
+            for (int i = 0; i < tot_mezzi; i++)
+                if (mezzi_totali[i].rescuer == emergency.rescuers[r].type)
+                    available++;
+            for (int q = 0; q < emergency.rescuers_req_number; q++)
+                if (emergency.rescuers[q].type == emergency.rescuers[r].type)
+                    required += emergency.rescuers[q].required_count;
+            if (required > available)
+            {
+                fprintf(stderr, "%s: %s richiede più risorse di quelle configurate\n", FILENAME, name);
+                free(emergency.emergency_desc);
+                free(emergency.rescuers);
+                result = -1;
+                break;
+            }
+        }
+        if (result != 0)
+            break;
+        emergency_type_t *expanded = realloc(emergenze_totali, (size_t)(tot_emergenze + 1) * sizeof(*expanded));
+        if (!expanded)
+        {
+            free(emergency.emergency_desc);
+            free(emergency.rescuers);
+            result = -1;
+            break;
+        }
+        emergenze_totali = expanded;
+        emergenze_totali[tot_emergenze++] = emergency;
+    }
+    if (ferror(file))
+    {
+        perror("Lettura emergency_types.conf");
+        result = -1;
+    }
+    free(line);
+    if (fclose(file) == EOF)
+    {
+        perror("Chiusura emergency_types.conf");
+        result = -1;
+    }
+    return result;
+}
+
+void free_emergenze(void)
+{
+    for (int i = 0; i < tot_emergenze; i++)
+    {
         free(emergenze_totali[i].emergency_desc);
         free(emergenze_totali[i].rescuers);
     }
     free(emergenze_totali);
+    emergenze_totali = NULL;
+    tot_emergenze = 0;
 }
